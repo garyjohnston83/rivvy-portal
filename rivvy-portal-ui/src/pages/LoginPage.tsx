@@ -27,7 +27,10 @@ function LoginPage() {
       if (response.ok) {
         const data = await response.json();
         navigate(data.redirectUrl);
-      } else if (response.status === 401) {
+      } else if (response.status === 401 || response.status === 403) {
+        // 401: invalid credentials / disabled account.
+        // 403: authenticated but cannot be routed (no recognized role / membership)
+        //      — show the contact-tech message returned by the backend.
         const data = await response.json();
         setError(data.error || 'Invalid email or password');
       } else {

@@ -86,6 +86,32 @@ describe('LoginPage', () => {
     });
   });
 
+  it('displays contact-tech message on 403 cannot-route response', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({ error: "We couldn't sign you in. Please contact tech@rivvystudios.co.uk." }),
+        {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      )
+    );
+
+    renderLoginPage();
+
+    await user.type(screen.getByLabelText('Email'), 'norole@test.com');
+    await user.type(screen.getByLabelText('Password'), 'password123');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        "We couldn't sign you in. Please contact tech@rivvystudios.co.uk."
+      );
+    });
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
   it('shows loading state and disables inputs while request is in flight', async () => {
     const user = userEvent.setup();
     let resolveFetch: (value: Response) => void;

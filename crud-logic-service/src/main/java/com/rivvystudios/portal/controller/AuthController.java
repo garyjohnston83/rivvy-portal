@@ -21,8 +21,6 @@ import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
-import org.springframework.security.web.savedrequest.HttpSessionRequestCache;
-import org.springframework.security.web.savedrequest.SavedRequest;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -45,12 +43,13 @@ public class AuthController {
     private static final int REMEMBER_ME_SECONDS = 180 * 24 * 60 * 60; // 180 days
     private static final int DEFAULT_TIMEOUT_SECONDS = 1800; // 30 minutes
     private static final String DUMMY_HASH = "$2a$10$dummyHashValueForTimingAttackPrevention1234567890";
+    private static final String CONTACT_TECH_MESSAGE =
+            "We couldn't sign you in. Please contact tech@rivvystudios.co.uk.";
 
     private final AuthenticationManager authenticationManager;
     private final UserAccountRepository userAccountRepository;
     private final PasswordEncoder passwordEncoder;
     private final LockoutProperties lockoutProperties;
-    private final HttpSessionRequestCache requestCache = new HttpSessionRequestCache();
 
     public AuthController(AuthenticationManager authenticationManager,
                           UserAccountRepository userAccountRepository,
@@ -127,6 +126,18 @@ public class AuthController {
                     new UsernamePasswordAuthenticationToken(email, password)
             );
 
+            // Determine role-based destination. This always routes by role and
+            // deliberately ignores any originally requested (deep-link) URL.
+            String redirectUrl = computeRoleBasedRedirect(authentication);
+            if (redirectUrl == null) {
+                // Credentials are valid but the user has no recognized role / no
+                // organization membership, so we cannot safely route them. Do NOT
+                // establish a session; inform the user to contact tech support.
+                logger.warn("Login succeeded but no recognized role for user {} - reason: cannot_route", userAccount.getId());
+                return ResponseEntity.status(403)
+                        .body(Map.of("error", CONTACT_TECH_MESSAGE));
+            }
+
             // Authentication successful - clear lockout counters and update last login
             if (userAccount.getFailedAttemptsCount() > 0) {
                 logger.info("Successful login for user {} - lockout counters reset", userAccount.getId());
@@ -152,9 +163,6 @@ public class AuthController {
             } else {
                 session.setMaxInactiveInterval(DEFAULT_TIMEOUT_SECONDS);
             }
-
-            // Compute redirect URL
-            String redirectUrl = computeRedirectUrl(request, authentication);
 
             // Build role code list (strip ROLE_ prefix)
             List<String> roles = authentication.getAuthorities().stream()
@@ -246,25 +254,16 @@ public class AuthController {
         return ResponseEntity.ok(response);
     }
 
-    private String computeRedirectUrl(HttpServletRequest request, Authentication authentication) {
-        // Check for saved request (deep-link return)
-        SavedRequest savedRequest = requestCache.getRequest(request, null);
-        if (savedRequest != null) {
-            String savedUrl = savedRequest.getRedirectUrl();
-            // Extract the path from the full URL
-            try {
-                java.net.URI uri = java.net.URI.create(savedUrl);
-                String path = uri.getPath();
-                if (path != null && path.startsWith("/")) {
-                    requestCache.removeRequest(request, null);
-                    return path;
-                }
-            } catch (Exception ignored) {
-                // Fall through to role-based routing
-            }
-        }
-
-        // Role-based routing
+    /**
+     * Determines the post-login landing page purely from the authenticated user's
+     * roles, applying precedence Admin &gt; Producer &gt; Client. Any originally
+     * requested (deep-link) URL is deliberately ignored.
+     *
+     * @return {@code /admin} for Rivvy Admin, {@code /dashboard} for Rivvy Producer
+     *         or Client, or {@code null} when the user has no recognized role /
+     *         no organization membership and therefore cannot be safely routed.
+     */
+    private String computeRoleBasedRedirect(Authentication authentication) {
         Collection<? extends GrantedAuthority> authorities = authentication.getAuthorities();
         Set<String> roleSet = authorities.stream()
                 .map(GrantedAuthority::getAuthority)
@@ -277,7 +276,7 @@ public class AuthController {
             return "/dashboard";
         }
 
-        // Default fallback
-        return "/dashboard";
+        // No recognized role / missing organization membership
+        return null;
     }
 }
